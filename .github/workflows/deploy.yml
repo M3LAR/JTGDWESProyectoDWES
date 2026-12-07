@@ -1,0 +1,97 @@
+name: Deploy JTGDWESProyectoDWES
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-dwes-proyectos
+  cancel-in-progress: false
+
+env:
+  APP_URL: https://dwes.m3lar.com
+
+jobs:
+  build:
+    name: Empaquetar sitio
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Crear site.tar con index.html
+        run: |
+          set -euo pipefail
+          mkdir -p deploy-artifact/site
+          tar \
+            --exclude=.git \
+            --exclude=.github \
+            --exclude=deploy-artifact \
+            -cf - . | tar -xf - -C deploy-artifact/site
+          cp deploy-artifact/site/indexProyectoDWES.php deploy-artifact/site/index.html
+          tar -cf deploy-artifact/site.tar -C deploy-artifact/site .
+          test -s deploy-artifact/site.tar
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dwes-proyectos-deploy
+          path: deploy-artifact/site.tar
+          retention-days: 3
+          compression-level: 1
+          if-no-files-found: error
+
+  deploy:
+    name: Desplegar en homelab
+    needs: build
+    runs-on: [self-hosted, homelab]
+    timeout-minutes: 10
+    steps:
+      - name: Descargar artifact por API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ARTIFACT_ID="$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(a["id"] for a in d["artifacts"] if a["name"] == "dwes-proyectos-deploy"))')"
+          curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/${ARTIFACT_ID}/zip" \
+            -o artifact.zip
+          rm -rf artifact
+          mkdir -p artifact
+          python3 -m zipfile -e artifact.zip artifact
+          test -s artifact/site.tar
+
+      - name: Staging y despliegue
+        run: |
+          set -euo pipefail
+          STAGE=/var/lib/deploy/incoming/dwes-proyectos
+          test -f "$STAGE/.deploy.lock"
+          exec 9<>"$STAGE/.deploy.lock"
+          flock 9
+          cp artifact/site.tar "$STAGE/site.tar"
+          chmod 600 "$STAGE/site.tar"
+          flock -u 9
+          systemctl start deploy@dwes-proyectos.service
+
+      - name: Comprobar sitio
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            CODE="$(curl -s -o /dev/null -w '%{http_code}' "${APP_URL}/" || true)"
+            if [ "$CODE" = "200" ]; then
+              break
+            fi
+            sleep 2
+          done
+          test "$CODE" = "200"
+          echo "dwes: ${CODE}"

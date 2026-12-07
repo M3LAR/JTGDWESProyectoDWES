@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [developerJTG, master]
+  pull_request:
+    branches: [developerJTG, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-jtgdwes-proyectodwes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: Comprobar sitio estático
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Comprobar entrada
+        run: |
+          set -euo pipefail
+          test -f indexProyectoDWES.php
+          grep -q "</html>" indexProyectoDWES.php
